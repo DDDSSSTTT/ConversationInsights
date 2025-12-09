@@ -1,0 +1,6 @@
+fastapi==0.95.2
+uvicorn[standard]==0.22.0
+httpx==0.24.1
+aiosqlite==0.18.0
+tenacity==8.2.2
+pydantic==1.10.11
