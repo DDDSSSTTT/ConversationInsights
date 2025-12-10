@@ -1,6 +1,7 @@
 from fastapi import FastAPI, HTTPException, Request, BackgroundTasks
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, validator
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 import uuid
@@ -22,6 +23,37 @@ class ConversationIn(BaseModel):
     text: str
     timestamp: Optional[datetime] = None
     metadata: Optional[Dict[str, Any]] = None
+    
+    @validator('text')
+    def text_not_empty(cls, v):
+        if not v or not v.strip():
+            raise ValueError('text field is required and cannot be empty')
+        return v
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    """Convert 422 validation errors to 400 Bad Request with custom error format."""
+    errors = exc.errors()
+    # Check if it's a missing required field
+    for error in errors:
+        if error['type'] == 'value_error.missing':
+            field = error['loc'][-1]
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_schema", "details": f"Missing required field: {field}"}
+            )
+        elif error['type'] == 'value_error':
+            field = error['loc'][-1] if error['loc'] else 'unknown'
+            return JSONResponse(
+                status_code=400,
+                content={"error": "invalid_schema", "details": error['msg']}
+            )
+    # Default case
+    return JSONResponse(
+        status_code=400,
+        content={"error": "invalid_schema", "details": "Invalid request format"}
+    )
 
 
 @app.on_event("startup")
@@ -44,10 +76,8 @@ async def shutdown():
 
 @app.post("/api/v1/conversations", status_code=202)
 async def submit_conversation(conv: ConversationIn, request: Request):
-    if not conv.text or conv.text.strip() == "":
-        raise HTTPException(status_code=400, detail={"error": "invalid_schema", "details": "Missing required field: text"})
-
-    allowed, retry_after = inbound_limiter.allow_request()
+    # Check rate limit first
+    allowed, retry_after = await inbound_limiter.allow_request()
     if not allowed:
         return JSONResponse(status_code=429, content={"error": "rate_limit_exceeded", "retry_after": retry_after})
 
